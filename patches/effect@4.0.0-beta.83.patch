@@ -2,7 +2,7 @@ diff --git a/node_modules/effect/.bun-tag-5b59820d26c13f3c b/.bun-tag-5b59820d26
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/internal/effect.js b/dist/internal/effect.js
-index 052c8e0ad2ff8007f4fc828dd577ff78e0129b10..89e9390d67c11ffa5e14b377b81e28c9e5b1b6f7 100644
+index 052c8e0ad2ff8007f4fc828dd577ff78e0129b10..a88a61f9d11431ffc98dace4b3999dbc5d0674d5 100644
 --- a/dist/internal/effect.js
 +++ b/dist/internal/effect.js
 @@ -720,7 +720,11 @@ const callbackOptions = /*#__PURE__*/makePrimitive({
@@ -18,6 +18,34 @@ index 052c8e0ad2ff8007f4fc828dd577ff78e0129b10..89e9390d67c11ffa5e14b377b81e28c9
        } else {
          yielded = effect;
        }
+@@ -2076,7 +2080,11 @@ export const forkUnsafe = (parent, effect, immediate = false, daemon = false, un
+   const interruptible = uninterruptible === "inherit" ? parent.interruptible : !uninterruptible;
+   const child = new FiberImpl(parent.context, interruptible);
+   if (immediate) {
+-    child.evaluate(effect);
++    // fix(run-init-deadlock): defer the startImmediately drive onto the dispatcher instead
++    // of running child.evaluate inline on the parent fiber's live runLoop stack. Inline drive
++    // builds the nested tower under which a re-parked fiber is stranded by the runLoop
++    // re-entrancy guard (a lost wakeup) — same failure class as the callbackOptions resume.
++    parent.currentDispatcher.scheduleTask(() => child.evaluate(effect), 0);
+   } else {
+     parent.currentDispatcher.scheduleTask(() => child.evaluate(effect), 0);
+   }
+@@ -2124,7 +2132,13 @@ export const forkScoped = /*#__PURE__*/dual(args => isEffect(args[0]), (self, op
+ /** @internal */
+ export const runForkWith = context => (effect, options) => {
+   const fiber = new FiberImpl(options?.scheduler ? Context.add(context, Scheduler.Scheduler, options.scheduler) : context, options?.uninterruptible !== true);
+-  fiber.evaluate(effect);
++  // fix(run-init-deadlock): defer the initial fiber drive onto its own dispatcher instead of
++  // running fiber.evaluate inline. When runForkWith is reached nested inside a live parent
++  // fiber's runLoop (e.g. the in-process HttpEffect bridge for a headless client.session.prompt),
++  // an inline drive builds the re-entrancy tower that strands the fiber via the runLoop guard.
++  // Synchronous consumers are preserved: runSyncExit flushes this dispatcher; runFork/runPromise
++  // auto-pump via setImmediate and observe completion asynchronously.
++  fiber.currentDispatcher.scheduleTask(() => fiber.evaluate(effect), 0);
+   if (fiber._exit) return fiber;
+   if (options?.signal) {
+     if (options.signal.aborted) {
 diff --git a/dist/unstable/httpapi/HttpApiSchema.js b/dist/unstable/httpapi/HttpApiSchema.js
 index ecb6603d1ee4e89e92174b3a1100e8c9c720b3f3..08b832b6b3e9e4d10df156eca36b16f571f67f6e 100644
 --- a/dist/unstable/httpapi/HttpApiSchema.js
@@ -46,6 +74,38 @@ index ecb6603d1ee4e89e92174b3a1100e8c9c720b3f3..08b832b6b3e9e4d10df156eca36b16f5
  /**
   * Creates a streaming `Uint8Array` success response schema.
   *
+diff --git a/src/internal/effect.ts b/src/internal/effect.ts
+index 157ae54898c4d72e32c1581ad7de1dabcf62432a..2b36b8eeaecef1f5318f9a425d494b06f0695870 100644
+--- a/src/internal/effect.ts
++++ b/src/internal/effect.ts
+@@ -5045,7 +5045,11 @@ export const forkUnsafe = <FA, FE, A, E, R>(
+   const interruptible = uninterruptible === "inherit" ? parent.interruptible : !uninterruptible
+   const child = new FiberImpl<A, E>(parent.context, interruptible)
+   if (immediate) {
+-    child.evaluate(effect as any)
++    // fix(run-init-deadlock): defer the startImmediately drive onto the dispatcher instead
++    // of running child.evaluate inline on the parent fiber's live runLoop stack. Inline drive
++    // builds the nested tower under which a re-parked fiber is stranded by the runLoop
++    // re-entrancy guard (a lost wakeup) — same failure class as the callbackOptions resume.
++    parent.currentDispatcher.scheduleTask(() => child.evaluate(effect as any), 0)
+   } else {
+     parent.currentDispatcher.scheduleTask(() => child.evaluate(effect as any), 0)
+   }
+@@ -5192,7 +5196,13 @@ export const runForkWith = <R>(context: Context.Context<R>) =>
+     options?.scheduler ? Context.add(context, Scheduler.Scheduler, options.scheduler) : context,
+     options?.uninterruptible !== true
+   )
+-  fiber.evaluate(effect as any)
++  // fix(run-init-deadlock): defer the initial fiber drive onto its own dispatcher instead of
++  // running fiber.evaluate inline. When runForkWith is reached nested inside a live parent
++  // fiber's runLoop (e.g. the in-process HttpEffect bridge for a headless client.session.prompt),
++  // an inline drive builds the re-entrancy tower that strands the fiber via the runLoop guard.
++  // Synchronous consumers are preserved: runSyncExit flushes this dispatcher; runFork/runPromise
++  // auto-pump via setImmediate and observe completion asynchronously.
++  fiber.currentDispatcher.scheduleTask(() => fiber.evaluate(effect as any), 0)
+   if (fiber._exit) return fiber
+ 
+   if (options?.signal) {
 diff --git a/src/unstable/httpapi/HttpApiSchema.ts b/src/unstable/httpapi/HttpApiSchema.ts
 index f2920365cf0328146523ce2e2dba04d6a8809a4a..5482d635cdf01a72063ff683d244fab891910211 100644
 --- a/src/unstable/httpapi/HttpApiSchema.ts
